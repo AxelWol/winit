@@ -43,3 +43,4 @@ changelog entry.
 ### Added
 
 - On iOS, support the UIScene lifecycle (required by iOS 27)
+- On iOS, deliver hardware keyboard presses and WindowEvent::ModifiersChanged through UIPress.

@@ -6,21 +6,22 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{class, declare_class, msg_send, msg_send_id, mutability, ClassType, DeclaredClass};
 use objc2_foundation::{
-    CGFloat, CGPoint, CGRect, CGSize, MainThreadBound, MainThreadMarker, NSObjectProtocol,
+    CGFloat, CGPoint, CGRect, CGSize, MainThreadBound, MainThreadMarker, NSObjectProtocol, NSSet,
 };
 use objc2_ui_kit::{
-    UIApplication, UICoordinateSpace, UIResponder, UIScreen, UIScreenOverscanCompensation,
-    UIViewController, UIWindow, UIWindowScene,
+    UIApplication, UICoordinateSpace, UIPress, UIPressesEvent, UIResponder, UIScreen,
+    UIScreenOverscanCompensation, UIViewController, UIWindow, UIWindowScene,
 };
 use tracing::{debug, warn};
 
 use super::app_state::EventWrapper;
+use super::keyboard::KeyboardState;
 use super::view::WinitView;
 use super::view_controller::WinitViewController;
 use crate::cursor::Cursor;
 use crate::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size};
 use crate::error::{ExternalError, NotSupportedError, OsError as RootOsError};
-use crate::event::{Event, WindowEvent};
+use crate::event::{ElementState, Event, WindowEvent};
 use crate::icon::Icon;
 use crate::platform::ios::{ScreenEdge, StatusBarStyle, ValidOrientations};
 use crate::platform_impl::platform::{
@@ -42,7 +43,9 @@ declare_class!(
         const NAME: &'static str = "WinitUIWindow";
     }
 
-    impl DeclaredClass for WinitUIWindow {}
+    impl DeclaredClass for WinitUIWindow {
+        type Ivars = KeyboardState;
+    }
 
     unsafe impl WinitUIWindow {
         #[method(becomeKeyWindow)]
@@ -61,6 +64,7 @@ declare_class!(
         #[method(resignKeyWindow)]
         fn resign_key_window(&self) {
             let mtm = MainThreadMarker::new().unwrap();
+            self.ivars().reset(mtm, RootWindowId(self.id()));
             app_state::handle_nonuser_event(
                 mtm,
                 EventWrapper::StaticEvent(Event::WindowEvent {
@@ -69,6 +73,34 @@ declare_class!(
                 }),
             );
             let _: () = unsafe { msg_send![super(self), resignKeyWindow] };
+        }
+
+        #[method(pressesBegan:withEvent:)]
+        fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let unhandled = self.handle_presses(presses, ElementState::Pressed);
+            if !unhandled.is_empty() {
+                let _: () =
+                    unsafe { msg_send![super(self), pressesBegan: &*unhandled, withEvent: event] };
+            }
+        }
+
+        #[method(pressesEnded:withEvent:)]
+        fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let unhandled = self.handle_presses(presses, ElementState::Released);
+            if !unhandled.is_empty() {
+                let _: () =
+                    unsafe { msg_send![super(self), pressesEnded: &*unhandled, withEvent: event] };
+            }
+        }
+
+        #[method(pressesCancelled:withEvent:)]
+        fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let unhandled = self.handle_presses(presses, ElementState::Released);
+            if !unhandled.is_empty() {
+                let _: () = unsafe {
+                    msg_send![super(self), pressesCancelled: &*unhandled, withEvent: event]
+                };
+            }
         }
     }
 );
@@ -80,7 +112,8 @@ impl WinitUIWindow {
         frame: CGRect,
         view_controller: &UIViewController,
     ) -> Retained<Self> {
-        let this: Retained<Self> = unsafe { msg_send_id![mtm.alloc(), initWithFrame: frame] };
+        let this = mtm.alloc().set_ivars(KeyboardState::default());
+        let this: Retained<Self> = unsafe { msg_send_id![super(this), initWithFrame: frame] };
 
         this.setRootViewController(Some(view_controller));
 
@@ -112,6 +145,30 @@ impl WinitUIWindow {
 
     pub(crate) fn id(&self) -> WindowId {
         (self as *const Self as usize as u64).into()
+    }
+
+    fn handle_presses(
+        &self,
+        presses: &NSSet<UIPress>,
+        state: ElementState,
+    ) -> Retained<NSSet<UIPress>> {
+        let mtm = MainThreadMarker::from(self);
+        // While the view accepts text, UIKit delivers typed characters through `UIKeyInput`.
+        let text_input_active = self
+            .rootViewController()
+            .and_then(|controller| controller.view())
+            .is_some_and(|view| unsafe { view.isFirstResponder() });
+        let unhandled = self.ivars().handle_presses(
+            mtm,
+            RootWindowId(self.id()),
+            presses,
+            state,
+            text_input_active,
+        );
+        let objects: Vec<&UIPress> = unhandled.iter().map(|press| &**press).collect();
+        unsafe {
+            msg_send_id![class!(NSSet), setWithObjects: objects.as_ptr(), count: objects.len()]
+        }
     }
 }
 
