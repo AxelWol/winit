@@ -120,9 +120,19 @@ impl WinitUIWindow {
         // Windows in apps that adopt the scene life cycle are only shown once attached to a scene.
         if app_state::os_capabilities().scenes && unsafe { this.windowScene() }.is_none() {
             let scenes = unsafe { UIApplication::sharedApplication(mtm).connectedScenes() };
-            let scene = scenes.iter().find(|scene| scene.isKindOfClass(UIWindowScene::class()));
-            // SAFETY: Just checked that the scene is a `UIWindowScene`.
-            let scene = scene.map(|scene| unsafe { &*(scene as *const _ as *const UIWindowScene) });
+            // SAFETY: Only `UIWindowScene` instances are cast.
+            let window_scenes: Vec<&UIWindowScene> = scenes
+                .iter()
+                .filter(|scene| scene.isKindOfClass(UIWindowScene::class()))
+                .map(|scene| unsafe { &*(scene as *const _ as *const UIWindowScene) })
+                .collect();
+            // Prefer a scene that has no window yet, so that each additional scene requested by
+            // the app (multi-window on iPadOS) receives its own window.
+            let scene = window_scenes
+                .iter()
+                .find(|scene| unsafe { scene.windows() }.is_empty())
+                .or_else(|| window_scenes.first())
+                .copied();
             unsafe { this.setWindowScene(scene) };
         }
 
