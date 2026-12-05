@@ -201,8 +201,12 @@ fn modifier_for_usage(usage: isize) -> Option<ModifiersState> {
 }
 
 /// Keys that UIKit does not turn into `UIKeyInput` text.
+///
+/// This includes Return and keypad Enter: UIKit does not call `insertText:` for a hardware Return
+/// on a view that only adopts `UIKeyInput`, so it is delivered as `NamedKey::Enter` with the
+/// current modifiers (e.g. Shift) instead of being passed along the responder chain.
 fn is_non_text_key(usage: isize) -> bool {
-    matches!(usage, 0x29 | 0x3a..=0x45 | 0x49..=0x52)
+    matches!(usage, 0x28 | 0x29 | 0x3a..=0x45 | 0x49..=0x52 | 0x58)
 }
 
 /// Maps a `UIKeyboardHIDUsage` and the key's characters to winit keys.
